@@ -6,3 +6,6 @@ dist/
 
 # notes to self / other agents, not for the audience
 AGENTS.md
+
+# the old railway/llama.cpp plan. kept locally for history, nobody else needs it
+llm/

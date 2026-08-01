@@ -143,7 +143,7 @@ model in `LLM_MODEL` — swap either without touching the rest of the code.
 - Model name is always reported as `refusal-1-preview` regardless of what the
   client requests.
 - The template engine is pure TypeScript with zero runtime deps.
-- The old Railway/llama.cpp plan is gone; `llm/` (Dockerfile + entrypoint.sh)
-  is kept as reference only and does not deploy. If you ever want a
-  self-hosted model again, `worker/src/fallback.ts` is the only file to touch
-  (swap the `env.AI.run` call for a fetch to your own server).
+- Want your own model instead of Workers AI? `worker/src/fallback.ts` is the
+  only file to touch — swap the `env.AI.run` call for a fetch to your own
+  server. This started life as a Railway/llama.cpp thing before the Worker ate
+  it, and that shape still works fine.
