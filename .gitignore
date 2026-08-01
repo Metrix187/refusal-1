@@ -1,0 +1,8 @@
+node_modules/
+.dev.vars
+.wrangler/
+dist/
+*.log
+
+# notes to self / other agents, not for the audience
+AGENTS.md

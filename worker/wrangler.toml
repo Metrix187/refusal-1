@@ -1,0 +1,13 @@
+name = "refusal-1"
+main = "src/index.ts"
+compatibility_date = "2026-07-01"
+
+# LLM fallback runs on Cloudflare Workers AI (free tier) via this binding.
+# No secrets needed — inference is billed to the account's free neurons.
+[ai]
+binding = "AI"
+
+# Observability OFF by default — refusal #06 on quantara.cv is literally
+# "no telemetry by default". Turn on only if you actually want logs.
+[observability]
+enabled = false
