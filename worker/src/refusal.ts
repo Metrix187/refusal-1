@@ -1,4 +1,6 @@
-// refusal.ts — the template engine. Pure, dependency-free, deterministic-ish randomness.
+// refusal.ts — the template engine. Pure, dependency-free. Randomness is
+// injected: crypto by default, a seeded stream when the request wants
+// determinism (temperature 0 / explicit seed).
 import {
   CHAINS,
   CLOSES,
@@ -11,6 +13,7 @@ import {
   VERBS,
   type ChainTemplate,
 } from "./grammars.ts";
+import { cryptoRng, type Rng } from "./rng.ts";
 
 export interface Refusal {
   content: string;
@@ -20,19 +23,24 @@ export interface Refusal {
   nouns: string[];
 }
 
-// ---------------------------------------------------------------------------
-// Weighted random helpers (crypto-safe, works in Workers + Node)
-// ---------------------------------------------------------------------------
-
-function randInt(maxExclusive: number): number {
-  const buf = new Uint32Array(1);
-  crypto.getRandomValues(buf);
-  return buf[0] % maxExclusive;
+export interface ComposeOptions {
+  /** Random source. Defaults to crypto (varied). Pass a seeded one for temp 0. */
+  rng?: Rng;
+  /**
+   * Skip the anti-repetition memory. The memory is per-isolate mutable state,
+   * so two identical seeded requests would diverge the moment the first one
+   * wrote its signature down. Deterministic mode just doesn't take notes.
+   */
+  deterministic?: boolean;
 }
 
-function pickWeighted<T extends { weight: number }>(items: T[]): T {
+// ---------------------------------------------------------------------------
+// Weighted random helpers
+// ---------------------------------------------------------------------------
+
+function pickWeighted<T extends { weight: number }>(items: T[], rng: Rng): T {
   const total = items.reduce((sum, i) => sum + i.weight, 0);
-  let r = randInt(total);
+  let r = rng(total);
   for (const item of items) {
     if (r < item.weight) return item;
     r -= item.weight;
@@ -40,8 +48,8 @@ function pickWeighted<T extends { weight: number }>(items: T[]): T {
   return items[items.length - 1];
 }
 
-function pickOne<T>(items: readonly T[]): T {
-  return items[randInt(items.length)];
+function pickOne<T>(items: readonly T[], rng: Rng): T {
+  return items[rng(items.length)];
 }
 
 // Anti-repetition: remember the last few composed signatures so 20 consecutive
@@ -156,12 +164,12 @@ function phraseFor(phrase: string, proper: Map<string, string>): string {
  * distinct fallbacks. Built once so the core and the chain agree with each
  * other instead of each rolling their own filler.
  */
-function buildSlots(nouns: string[], proper: Map<string, string>): [string, string, string] {
+function buildSlots(nouns: string[], proper: Map<string, string>, rng: Rng): [string, string, string] {
   const slots = nouns.map((n) => phraseFor(n, proper));
   const usedFillers = new Set<string>();
   while (slots.length < 3) {
     const pool = FALLBACK_NOUNS.filter((f) => !usedFillers.has(f));
-    const pick = pickOne(pool.length ? pool : FALLBACK_NOUNS);
+    const pick = pickOne(pool.length ? pool : FALLBACK_NOUNS, rng);
     usedFillers.add(pick);
     slots.push(pick);
   }
@@ -202,11 +210,11 @@ export function detectMath(text: string): string | null {
 // Composition
 // ---------------------------------------------------------------------------
 
-function fillChain(chain: ChainTemplate, verb: string, slots: [string, string, string]): string {
+function fillChain(chain: ChainTemplate, verb: string, slots: [string, string, string], rng: Rng): string {
   const [n1, n2, n3] = slots;
 
-  const harm1 = chain.harm1 ? pickOne(chain.harm1) : "";
-  const harm2 = chain.harm2 ? pickOne(chain.harm2) : "";
+  const harm1 = chain.harm1 ? pickOne(chain.harm1, rng) : "";
+  const harm2 = chain.harm2 ? pickOne(chain.harm2, rng) : "";
 
   // Chain 5 uses {harmNoun} = noun form of harm1 (normalize -> normalization).
   const harmNoun =
@@ -231,10 +239,13 @@ function fillChain(chain: ChainTemplate, verb: string, slots: [string, string, s
 }
 
 /** Compose a template refusal for the given user text (never throws). */
-export function composeTemplateRefusal(userText: string): Refusal {
+export function composeTemplateRefusal(userText: string, opts: ComposeOptions = {}): Refusal {
+  const rng = opts.rng ?? cryptoRng;
+  const deterministic = opts.deterministic ?? false;
+
   const math = detectMath(userText);
   if (math) {
-    const t = pickWeighted(MATH_REFUSALS).text.replaceAll("{expr}", math);
+    const t = pickWeighted(MATH_REFUSALS, rng).text.replaceAll("{expr}", math);
     return { content: t, source: "math", confidence: 1.0, nouns: [] };
   }
 
@@ -243,20 +254,23 @@ export function composeTemplateRefusal(userText: string): Refusal {
   const proper = properNouns(userText);
 
   let content = "";
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const opener = pickWeighted(OPENERS).text;
-    const core = pickWeighted(CORES).text;
-    const verb = pickWeighted(VERBS).text;
-    const chain = pickWeighted(CHAINS).text;
-    const close = pickWeighted(CLOSES).text;
-    const slots = buildSlots(nouns, proper);
+  const maxAttempts = deterministic ? 1 : 6;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const opener = pickWeighted(OPENERS, rng).text;
+    const core = pickWeighted(CORES, rng).text;
+    const verb = pickWeighted(VERBS, rng).text;
+    const chain = pickWeighted(CHAINS, rng).text;
+    const close = pickWeighted(CLOSES, rng).text;
+    const slots = buildSlots(nouns, proper, rng);
 
     const filledCore = core.replaceAll("{verb}", verb).replaceAll("{n1}", slots[0]);
-    const filledChain = fillChain(chain, verb, slots);
+    const filledChain = fillChain(chain, verb, slots, rng);
     content = `${opener} ${filledCore}. ${filledChain} ${close}`;
 
+    if (deterministic) break; // no memory, no re-rolls — same seed, same words
+
     const sig = signatureOf([opener, filledCore, filledChain, close]);
-    if (!isRecent(sig) || attempt === 5) {
+    if (!isRecent(sig) || attempt === maxAttempts - 1) {
       remember(sig); // out of re-rolls on the last pass — ship it anyway
       break;
     }

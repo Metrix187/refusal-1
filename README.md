@@ -18,15 +18,37 @@ wrangle, no Docker anywhere.
 ```
 POST /v1/chat/completions    OpenAI-compatible, streaming (SSE) and non-streaming
 GET  /v1/models              reports model "refusal-1-preview"
+GET  /v1/models/{id}         retrieve-model; unknown ids 404 like the real thing
 GET  /                       service info
 ```
 
 Non-streaming returns standard `chat.completion` JSON with fake-but-plausible
 `usage`. Streaming emits `chat.completion.chunk` events word-by-word with a
-~28ms/word delay for comedic realism, then a `finish_reason: "stop"` chunk and
-`data: [DONE]`. `stream_options: {"include_usage": true}` gets you the spec's
-trailing usage chunk. Message `content` can be a plain string or an array of
-parts — both work.
+~28ms/word delay for comedic realism, then a finish chunk (`"stop"` or
+`"length"`) and `data: [DONE]`. `stream_options: {"include_usage": true}` gets
+you the spec's trailing usage chunk (and `usage: null` on every other chunk).
+Message `content` can be a plain string or an array of parts — both work.
+
+## Request parameters
+
+Requests are validated for real: bad input gets an OpenAI-shaped error
+(`{"error": {"message", "type", "param", "code"}}`) with a proper status code,
+not a cheerful 200. `model` must be exactly `refusal-1-preview` — anything
+else is a 404 `model_not_found`, same as upstream.
+
+| Parameter | Behavior |
+|---|---|
+| `messages` | required, non-empty, roles checked (`system`/`developer`/`user`/`assistant`/`tool`/`function`) |
+| `stream`, `stream_options` | SSE as above; `stream_options` without `stream` is a 400 |
+| `max_tokens` / `max_completion_tokens` | honored. The tokenizer is the same 4-chars-per-token rule the usage numbers use, so `completion_tokens` never exceeds the cap. Over-budget output is cut and reported as `finish_reason: "length"`. Both at once is a 400 |
+| `stop` | honored. String or array of up to 4; output ends before the first hit, stop text not included |
+| `response_format` | `{"type":"json_object"}` returns `{"refusal": true, "reason": "..."}` — actually valid JSON, still pompous, still valid even when truncated by `max_tokens` (the reason shrinks, the envelope survives). `json_schema` is a 400, honestly declined |
+| `temperature` | 0 means deterministic: identical requests get the identical refusal (template engine, seeded RNG, no LLM). Nonzero keeps the full varied-wording experience. Out of [0,2] is a 400 |
+| `seed` | opts into the same determinism at any temperature, per-seed |
+| `n` | up to 8 choices (a self-imposed cap; upstream allows more). At temperature 0 all n choices are identical, which is what a real model converges to anyway |
+| `tools` / `functions` | never silently ignored: a clear 400 (`tools_not_supported`) explains that a model which refuses everything has no use for tools. Exception: `tool_choice: "none"` is honored exactly — you get the plain-text refusal you asked for |
+| `logprobs`, `top_logprobs` | 400, unsupported |
+| `top_p`, `presence_penalty`, `frequency_penalty` | range-checked, otherwise accepted (they change nothing; there is only refusal) |
 
 Any OpenAI-client-compatible tool works by pointing `base_url` at it:
 
@@ -109,9 +131,15 @@ AI binding works against your logged-in account — no `.dev.vars` needed.
 cd worker
 npm install
 npm run dev                         # http://127.0.0.1:8787
-npm run test:variety                # 20-call variety + extraction + math checks
+npm test                            # variety checks + full API-surface checks
+npm run test:variety                # just the template-engine checks
+npm run test:api                    # just the API checks (validation, streaming, determinism...)
 npm run typecheck
 ```
+
+The API tests call the worker's `fetch` handler in-process — no wrangler, no
+network, no AI binding (the LLM fallback quietly sits out and templates answer,
+which is exactly what it does in production when Workers AI is down).
 
 ## Adding refusal grammars
 
@@ -138,10 +166,25 @@ samey.
 The LLM persona lives in `worker/src/fallback.ts` (`LLM_SYSTEM_PROMPT`) and the
 model in `LLM_MODEL` — swap either without touching the rest of the code.
 
+## Known compatibility limits
+
+- The tokenizer is `ceil(chars / 4)`, not tiktoken. Budgets and usage are
+  self-consistent but won't match another model's token counts.
+- `n` caps at 8 (upstream: 128). Nobody needs 128 refusals at 28ms/word.
+- Stop sequences in JSON mode apply to the reason text, not the JSON syntax —
+  a stop of `"{"` will never match, because cutting the envelope would break
+  the valid-JSON promise.
+- No `logprobs`, no `tools`, no `json_schema` — all explicit 400s, never
+  silent. No endpoints beyond the three above.
+- OpenAI's json_object quirk of requiring the word "JSON" somewhere in your
+  messages is not replicated; we're stricter about output and looser about
+  input.
+- The LLM fallback only runs for single-choice (`n: 1`), non-deterministic
+  requests; everything else is pure template. Deterministic requests skip it
+  entirely (a 70B model at "temperature 0" still isn't reproducible).
+
 ## Notes
 
-- Model name is always reported as `refusal-1-preview` regardless of what the
-  client requests.
 - The template engine is pure TypeScript with zero runtime deps.
 - Want your own model instead of Workers AI? `worker/src/fallback.ts` is the
   only file to touch — swap the `env.AI.run` call for a fetch to your own

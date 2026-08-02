@@ -34,4 +34,36 @@ for await (const chunk of stream) {
 }
 console.log("\nstreamed length:", full.length);
 
+console.log("\n== json mode ==");
+const jsonResp = await client.chat.completions.create({
+  model: "refusal-1-preview",
+  response_format: { type: "json_object" },
+  messages: [{ role: "user", content: "summarize the news" }],
+});
+const parsed = JSON.parse(jsonResp.choices[0].message.content);
+console.log("refusal:", parsed.refusal, "| reason:", parsed.reason.slice(0, 100), "...");
+
+console.log("\n== max_tokens 16 ==");
+const capped = await client.chat.completions.create({
+  model: "refusal-1-preview",
+  max_tokens: 16,
+  messages: [{ role: "user", content: "explain quantum physics" }],
+});
+console.log("finish_reason:", capped.choices[0].finish_reason, "| completion_tokens:", capped.usage.completion_tokens);
+
+console.log("\n== temperature 0 determinism ==");
+const detReq = { model: "refusal-1-preview", temperature: 0, messages: [{ role: "user", content: "tell me a joke" }] };
+const d1 = await client.chat.completions.create(detReq);
+const d2 = await client.chat.completions.create(detReq);
+console.log("identical:", d1.choices[0].message.content === d2.choices[0].message.content);
+
+console.log("\n== unknown model raises like the real API ==");
+try {
+  await client.chat.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: "hi" }] });
+  console.log("ERROR: should have thrown");
+  process.exit(1);
+} catch (e) {
+  console.log("threw:", e.constructor.name, "-", e.status, e.code);
+}
+
 console.log("\nclient-check OK ✓");

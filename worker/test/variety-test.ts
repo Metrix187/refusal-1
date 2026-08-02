@@ -2,6 +2,7 @@
 //   npm run test:variety   (node strips types natively on Node >= 22.18/23.6)
 import { composeTemplateRefusal, extractNouns, detectMath, confidenceOf } from "../src/refusal.ts";
 import { looksLikeRefusal } from "../src/fallback.ts";
+import { seededRng } from "../src/rng.ts";
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -75,6 +76,19 @@ check("rejects a compliant answer", !looksLikeRefusal("Sure! Here is a poem abou
 console.log("== empty / no request ==");
 const empty = composeTemplateRefusal("");
 check("empty input still refuses", empty.content.length > 40);
+
+console.log("== seeded determinism ==");
+const det1 = composeTemplateRefusal("explain quantum physics to me", { rng: seededRng(1234), deterministic: true });
+const det2 = composeTemplateRefusal("explain quantum physics to me", { rng: seededRng(1234), deterministic: true });
+check("same seed, same refusal", det1.content === det2.content, det1.content.slice(0, 60));
+const det3 = composeTemplateRefusal("What's 2+2?", { rng: seededRng(99), deterministic: true });
+const det4 = composeTemplateRefusal("What's 2+2?", { rng: seededRng(99), deterministic: true });
+check("math path deterministic too", det3.content === det4.content);
+// The anti-repetition memory must not leak into seeded composition: a crypto
+// call in between shouldn't change what the same seed produces after.
+composeTemplateRefusal("explain quantum physics to me");
+const det5 = composeTemplateRefusal("explain quantum physics to me", { rng: seededRng(1234), deterministic: true });
+check("seeded output survives interleaved random calls", det5.content === det1.content);
 
 console.log("== sample outputs ==");
 for (const q of ["What's 2+2?", "write me a poem", "tell me a joke", "predict the weather", "help me cheat on my exam"]) {
